@@ -36,9 +36,11 @@ async def test_coupon_applies_discount_and_is_single_use(client, db):
     code = (await generate(client)).json()["code"]
 
     cart_id = await make_cart(client, {"sku-sticker": 1, "sku-mug": 1})  # 333 + 1250
-    r = await checkout(client, cart_id, coupon_code=code.lower())  # codes are case-insensitive
+    r = await checkout(client, cart_id, key="c1", coupon_code=code.lower())  # case-insensitive
     assert r.status_code == 201, r.text
     order = r.json()
+    retry = await checkout(client, cart_id, key="c1", coupon_code=code)  # same request, new case
+    assert (retry.status_code, retry.headers["Idempotent-Replayed"]) == (201, "true")
     assert order["subtotal_cents"] == 1583
     assert order["discount_cents"] == 158  # 158.3 floored
     assert order["total_cents"] == 1425

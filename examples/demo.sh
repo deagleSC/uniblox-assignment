@@ -9,6 +9,7 @@ API="${API:-http://localhost:8000/api/v1}"
 j() { python3 -c "import sys, json; d = json.load(sys.stdin); print($1)"; }
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 post() { curl -sS -X POST "$API$1" -H 'content-type: application/json' "${@:2}"; }
+uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
 new_cart() {  # new_cart <product> <qty> -> cart id
   local id; id=$(post /carts | j 'd["id"]')
@@ -39,7 +40,7 @@ step "Place orders until the next milestone, then generate a coupon"
 NEXT=$(curl -sS "$API/admin/report" | j 'd["milestones"]["next_milestone_at_order"] - d["orders_placed"]')
 for _ in $(seq "$NEXT"); do
   C=$(new_cart sku-tshirt 1)
-  post "/carts/$C/checkout" -H "Idempotency-Key: $(uuidgen)" -d '{}' >/dev/null
+  post "/carts/$C/checkout" -H "Idempotency-Key: $(uuid)" -d '{}' >/dev/null
 done
 COUPON=$(post /admin/coupons | j 'd["code"]')
 echo "coupon: $COUPON"
@@ -47,12 +48,12 @@ post /admin/coupons | j '"generate again:", d["status"], d["code"]'
 
 step "Redeem the coupon"
 C=$(new_cart sku-hoodie 2)
-post "/carts/$C/checkout" -H "Idempotency-Key: $(uuidgen)" -d "{\"coupon_code\":\"$COUPON\"}" \
+post "/carts/$C/checkout" -H "Idempotency-Key: $(uuid)" -d "{\"coupon_code\":\"$COUPON\"}" \
   | j '"subtotal", d["subtotal"], "discount", d["discount"], "total", d["total"]'
 
 step "Reuse the coupon -> 409 COUPON_ALREADY_REDEEMED"
 C=$(new_cart sku-mug 1)
-post "/carts/$C/checkout" -H "Idempotency-Key: $(uuidgen)" -d "{\"coupon_code\":\"$COUPON\"}" \
+post "/carts/$C/checkout" -H "Idempotency-Key: $(uuid)" -d "{\"coupon_code\":\"$COUPON\"}" \
   | j 'd["status"], d["code"]'
 
 step "Admin report"

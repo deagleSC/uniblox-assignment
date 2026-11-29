@@ -35,7 +35,15 @@ class CheckoutResult:
 
 
 def request_fingerprint(cart_id: UUID, body: schemas.CheckoutRequest) -> str:
-    canonical = json.dumps({"cart_id": str(cart_id), "body": body.model_dump()}, sort_keys=True)
+    """Identity of a checkout request: same cart + same semantic body => same fingerprint.
+
+    Coupon codes are case-insensitive, so they are normalized before hashing; otherwise a
+    retry that only changed the code's case would be misreported as key reuse.
+    """
+    fields = body.model_dump()
+    if fields["coupon_code"] is not None:
+        fields["coupon_code"] = coupons.normalize_code(fields["coupon_code"])
+    canonical = json.dumps({"cart_id": str(cart_id), "body": fields}, sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 

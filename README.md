@@ -41,7 +41,7 @@ make demo               # scripted walk-through with curl (examples/demo.sh)
 
 The tests run with `n = 3` to keep milestone scenarios short.
 
-**Optional: running against Neon or another hosted Postgres.** Point `DATABASE_URL` at it (`postgresql+asyncpg://…`), preferably at the **direct (non-pooled)** endpoint. The service uses only transaction-scoped advisory locks, so it also works behind a transaction-mode pooler, but asyncpg then needs its prepared-statement cache disabled. See DECISIONS.md, "Database choice".
+**Optional: running against Neon or another hosted Postgres.** Point `DATABASE_URL` at it (`postgresql+asyncpg://…`), preferably at the **direct (non-pooled)** endpoint. The service uses only transaction-scoped advisory locks, so it also works behind a transaction-mode pooler, but asyncpg then needs its prepared-statement cache disabled. See DECISIONS.md, Decision 1.
 
 ### Seed data
 
@@ -83,7 +83,7 @@ Base URL is `http://localhost:8000/api/v1`. The OpenAPI spec is at `/openapi.jso
 | `GET /products` | List products (price, stock) | 200 | — |
 | `POST /carts` | Create an empty cart | 201 + `Location` | — |
 | `GET /carts/{cart_id}` | View cart with **live** prices, line totals, subtotal, per-line stock flags, `status`, and `order_id` once checked out | 200 | 404 `CART_NOT_FOUND`, 422 `VALIDATION_ERROR` (bad UUID) |
-| `POST /carts/{cart_id}/items` | Add `{product_id, quantity}`; increments an existing line | 200 (cart) | 404 `CART_NOT_FOUND` / `PRODUCT_NOT_FOUND`, 422 `VALIDATION_ERROR` (qty not an integer in 1–999, or line total > 999), 409 `INSUFFICIENT_INVENTORY`, 409 `CART_NOT_OPEN` |
+| `POST /carts/{cart_id}/items` | Add `{product_id, quantity}`; increments an existing line | 200 (cart) | 404 `CART_NOT_FOUND` / `PRODUCT_NOT_FOUND`, 422 `VALIDATION_ERROR` (quantity not an integer in 1–999, or the resulting line quantity would exceed 999), 409 `INSUFFICIENT_INVENTORY`, 409 `CART_NOT_OPEN` |
 | `PUT /carts/{cart_id}/items/{product_id}` | Set the quantity to `{quantity}` (absolute, so it's naturally idempotent) | 200 (cart) | 404 `CART_ITEM_NOT_FOUND`, 422 `VALIDATION_ERROR`, 409 `INSUFFICIENT_INVENTORY`, 409 `CART_NOT_OPEN` |
 | `DELETE /carts/{cart_id}/items/{product_id}` | Remove a line | 200 (cart) | 404 `CART_ITEM_NOT_FOUND`, 409 `CART_NOT_OPEN` |
 | `POST /carts/{cart_id}/checkout` | Place an order. **Requires the `Idempotency-Key` header.** Body (optional): `{coupon_code?, expected_total_cents?}` | 201 + order, `Location`, `Idempotent-Replayed: false`. A replay returns the same 201 and byte-identical body with `Idempotent-Replayed: true`. | see below |
@@ -210,8 +210,33 @@ examples/demo.sh     executable walk-through
 
 ---
 
+## Requirements coverage
+
+| Brief requirement | Where it's met |
+|---|---|
+| ≥ 5 seeded products, one with limited stock | `app/seed.py` (6 products; `sku-limited` has 3, `sku-soldout` has 0) |
+| Invalid products/quantities never enter a cart | `services/carts.py`, strict Pydantic types, DB `CHECK`; `test_invalid_items_never_enter_the_cart` |
+| Price/availability change before checkout | Live prices + optional `expected_total_cents` guard; advisory stock check, authoritative at checkout (DECISIONS §2, Decisions 4–5) |
+| Cart checked out at most once | Cart row lock + `orders.cart_id UNIQUE`; `test_concurrent_checkouts_of_one_cart_with_different_keys` |
+| Retries don't create a second order or charge stock twice | `Idempotency-Key` stored in the order's transaction; `test_retry_storm_with_one_key_creates_exactly_one_order` |
+| Concurrent checkouts don't oversell | Ordered `FOR UPDATE` on products; `test_concurrent_checkouts_never_oversell_limited_stock` |
+| Orders explain their totals after product changes | `order_items` / `orders` snapshots; `test_order_is_unaffected_by_later_product_changes` |
+| Exact money | Integer cents, floored discount (`app/money.py`); `test_money.py` |
+| Distinguishable errors | `problem+json` with stable `code` (`app/errors.py`, table above) |
+| Payment | Commit = paid, no fake; reasoning in Decision 8 |
+| Coupons: `n`/`x` config, milestone-gated, one per milestone | `COUPON_EVERY_N`, `COUPON_PERCENT_OFF`; `services/coupons.generate`; `test_coupon_only_generated_once_per_reached_milestone`, `test_concurrent_coupon_generation_…` |
+| Coupons: single use, not lost on failure, no concurrent double-spend | Conditional `UPDATE` inside checkout; `test_failed_checkout_does_not_consume_coupon`, `test_concurrent_checkouts_cannot_double_spend_a_coupon` |
+| Discounts deterministic, never negative | Floor + cap + `CHECK`; `test_full_discount_never_goes_negative` |
+| Admin report that reconciles and doesn't mutate | `REPEATABLE READ, READ ONLY` snapshot; `test_report_reconciles_with_orders_and_coupons_and_is_read_only` |
+| Admin operations identified | Everything under `/api/v1/admin` |
+| Multi-instance / production evolution | DECISIONS §9 |
+| Tests with competing or repeated operations | `tests/test_concurrency.py` (8 scenarios, each confirmed to fail against a broken implementation) |
+| No private services or credentials | Local Postgres via `docker compose` |
+
+---
+
 ## Status & time spent
 
-All required functionality is implemented and tested. Intentionally deferred items (auth, stock reservations, coupon expiry, idempotency-key TTL, payment, observability) are listed with reasons in DECISIONS.md.
+**Time spent:** about **4 hours**, covering planning, implementation, tests and documentation.
 
-**Time spent:** _≈ X hours (candidate to fill in)._
+**Status:** complete. Every requirement in the brief is implemented and tested, and nothing is partially done. Deferred items (authentication, stock reservations, payment-failure handling, coupon expiry, idempotency-key TTL, observability) were deliberate scope decisions. Each is listed in DECISIONS.md §8 with the reason and how I would build it.

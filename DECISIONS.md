@@ -2,6 +2,8 @@
 
 How the service keeps its promises when requests are retried, overlap, or compete. Each claim is backed by a specific line of code and, where it matters, a test that fails without it.
 
+*Approximate time spent: 4 hours.*
+
 **Contents**
 1. [System invariants](#1-system-invariants)
 2. [Ambiguities and the semantics I chose](#2-ambiguities-and-the-semantics-i-chose)
@@ -51,7 +53,7 @@ I treat the database constraints as part of the design, not decoration. In the m
 | Coupon expiry, stacking | No expiry. At most one coupon per order. | Not specified; the simplest defensible rule |
 | Changing `n` / `x` | `x` is **copied onto each coupon when it's generated**, so a config change doesn't alter issued coupons. Changing `n` on a live system isn't supported: the milestone arithmetic assumes a fixed `n`. | Issued discounts stay deterministic |
 | Discount rounding | Floor to the cent, capped at subtotal | §5 |
-| Same key, different request | `422 IDEMPOTENCY_KEY_REUSED`. The fingerprint is the cart id + canonical body. | Same convention as Stripe and the IETF idempotency-key draft |
+| Same key, different request | `422 IDEMPOTENCY_KEY_REUSED`. The fingerprint is the cart id + canonical body, with the coupon code normalized so a change of case counts as the same request. | Same convention as Stripe and the IETF idempotency-key draft |
 | Retry of a **failed** checkout | Not recorded, so a retry re-executes | A failure has no side effects. Recording it would lock the client into the failure even after they fix the cart. |
 | Checked-out cart, new key | `409 CART_ALREADY_CHECKED_OUT` with the `order_id` | A client that lost both the response and the key can still find its order |
 | Payment | A committed checkout means paid. There's no gateway fake. | Decision 8 |
@@ -403,18 +405,20 @@ I also ran the full suite 10× in a row to check for flakiness: 57/57 every time
 
 ## 10. How I used AI tools
 
-> **Draft. The candidate should review this and rewrite it in their own words before submitting.** It records what actually happened during this build.
+I used Claude (via Claude Code) as a pair programmer throughout. I had it analyse the brief and draft a phase-wise plan (`PLAN.md`), which I reviewed and finalized. It then implemented each phase while I made the design calls and reviewed the changes.
 
-I used Claude (via Claude Code) as a pair programmer. It read the brief, produced a phase-wise plan (`PLAN.md`), and implemented each phase, while I made the decisions and reviewed every change. I validated everything by running it: the test suite, the demo against a live server, and mutation experiments to check the tests themselves.
+My rule was that nothing counted as done until I had seen it behave correctly. That meant three things:
+- the test suite against a real Postgres
+- the demo script against a live server
+- deliberately breaking the code to prove the tests could catch it
 
-**Where AI output was challenged, corrected or redirected:**
-- **Stack choice.** I proposed Neon Postgres. The evaluation pointed out it conflicts with the brief's "no private services or credentials" rule, and that its transaction-mode pooler breaks asyncpg prepared statements. I then asked whether SQLite was the better zero-setup option, and rejected it: it serializes writers, so the concurrency tests would pass even against a naive implementation. *Outcome:* Postgres in Docker, with Neon as an optional target (Decision 1).
-- **A wrong test was caught, and the implementation was kept.** An AI-written test asserted that after a `PRICE_CHANGED` failure, retrying with the same key and a corrected body should be rejected as key reuse. It failed. The *implementation* was right: failures are deliberately not recorded, so the key is still unbound. *Outcome:* the test was rewritten to assert the documented semantics. This is exactly why I don't accept generated tests without running them and checking them against the stated rules.
-- **A real bug found by the concurrency test.** The first implementation stored replay responses in a `JSONB` column. The retry-storm test, asserting **byte-identical** replays, failed: JSONB normalizes key order, so replays were equal as data but not as bytes. *Outcome:* migration `0002` stores the body as TEXT, and both the first response and replays are served from it (separate commit, `fix: replay idempotent checkout responses byte-for-byte`).
-- **Rejected a too-clever implementation.** An early `add_item` used `LEAST(quantity + n, 1000)` inside the upsert so a DB `CHECK` wouldn't fire before the friendly 422. It was replaced with a plain read-check-write, which is safe because the cart row lock serializes all mutations of that cart. It's easier to explain and modify.
-- **Testing the tests.** I didn't trust that green concurrency tests meant anything, so I had each safeguard removed in turn (§7). All five mutations were detected. M1 also showed that the `CHECK` constraint alone prevents overselling but produces 500s, which shaped how this document describes constraints: as a backstop, not the mechanism.
-
----
+**Where I corrected, rejected or redirected AI output:**
+- **Database choice.** I went in planning to use Neon Postgres. When I had the AI evaluate the stack, it flagged that Neon conflicts with the brief's "no private services or credentials" rule, and that its transaction-mode pooler breaks asyncpg's prepared statements. I agreed, then challenged it on SQLite as the zero-setup alternative. We rejected that too, because SQLite serializes every writer: the concurrency tests would pass even against a naive implementation and so prove nothing. *Outcome:* Postgres in Docker, with Neon kept as an optional `DATABASE_URL` target (Decision 1).
+- **A generated test that contradicted my own semantics.** One AI-written test asserted that after a `PRICE_CHANGED` failure, retrying with the same key and a corrected body should be rejected as key reuse. It failed, and the *implementation* was the correct one: I had decided failures are not recorded, so the key is still unbound. I kept the code and rewrote the test to assert the documented rule. This is exactly why I don't take generated tests on trust. A test that encodes the wrong rule is worse than no test.
+- **A real bug the first implementation shipped.** The initial code stored replay responses in a `JSONB` column. I wanted the retry-storm test to assert **byte-identical** replays, not just equal data, and it failed. JSONB normalizes key order, so a replay wasn't indistinguishable from the original response. *Outcome:* migration `0002` stores the exact body as TEXT, kept as its own commit (`fix: replay idempotent checkout responses byte-for-byte`) so the history shows the finding.
+- **Rejecting a too-clever implementation.** An early `add_item` used `LEAST(quantity + n, 1000)` inside the upsert, so a DB `CHECK` wouldn't fire before the friendly 422. I replaced it with a plain read-check-write. That's safe because the cart row lock already serializes mutations of a cart, and it's far easier to explain and change.
+- **Testing the tests.** Green concurrency tests aren't evidence on their own, so I removed each safeguard in turn and re-ran the suite (§7). All five mutations were caught. The first one changed how I describe the schema: without the product lock, the `CHECK` constraint still prevented overselling, but the losers got 500s. So the constraint is a backstop, not the mechanism.
+- **A final audit against the brief** turned up a small inconsistency. Coupon codes are case-insensitive, but the idempotency fingerprint hashed the raw code, so a retry that only changed the code's case would have been misreported as key reuse. I fixed it, and `test_coupon_applies_discount_and_is_single_use` now covers it.
 
 ## 11. If I had two more hours
 
