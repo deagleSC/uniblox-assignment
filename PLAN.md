@@ -592,3 +592,13 @@ Be ready to answer these by pointing at specific lines:
   - no reservations, so an item can vanish from stock before checkout
   - unauthenticated admin endpoints
   - a single database as the point of coordination
+
+---
+
+## 10. Implementation Notes (deviations from this plan, recorded after the build)
+
+- **No `models.py`.** Services use explicit SQLAlchemy Core `text()` SQL so every lock is visible where it's taken (DECISIONS.md, Decision 10).
+- **Idempotent responses are stored as TEXT, not JSONB** (migration `0002`). The retry-storm test showed JSONB reorders keys, so replays weren't byte-identical.
+- **Transactions are opened explicitly in endpoints** (`async with engine.begin()`), not through a yield-dependency, so the commit always finishes before the response is built.
+- **Tests run with `COUPON_EVERY_N=3`** to keep milestone scenarios short. The default is still 5.
+- **Extra concurrency test:** one key raced across *different* carts, which exercises the idempotency PK-conflict path.
