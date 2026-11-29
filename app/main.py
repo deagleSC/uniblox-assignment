@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.api import carts, products
+from app.api import carts, orders, products
 from app.config import Settings, get_settings
 from app.db import make_engine
 from app.errors import install_error_handlers
@@ -31,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(products.router, prefix=API_PREFIX)
     app.include_router(carts.router, prefix=API_PREFIX)
+    app.include_router(orders.router, prefix=API_PREFIX)
 
     @app.get("/health", tags=["ops"])
     async def health() -> dict[str, str]:

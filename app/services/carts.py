@@ -51,7 +51,7 @@ async def _product_stock(conn: AsyncConnection, product_id: str) -> int:
 
 def _check_quantity(product_id: str, quantity: int, stock: int) -> None:
     if quantity > MAX_LINE_QUANTITY:
-        raise errors.InvalidQuantity(
+        raise errors.ValidationFailed(
             f"A cart line may hold at most {MAX_LINE_QUANTITY} units.",
             errors=[{"product_id": product_id, "requested": quantity, "max": MAX_LINE_QUANTITY}],
         )

@@ -64,7 +64,7 @@ CartEmpty = _err("CartEmpty", 422, "CART_EMPTY", "Cart is empty")
 CouponNotFound = _err("CouponNotFound", 422, "COUPON_NOT_FOUND", "Coupon code is not valid")
 IdempotencyKeyReused = _err("IdempotencyKeyReused", 422, "IDEMPOTENCY_KEY_REUSED",
                             "Idempotency-Key was already used for a different request")
-InvalidQuantity = _err("InvalidQuantity", 422, "VALIDATION_ERROR", "Invalid quantity")
+ValidationFailed = _err("ValidationFailed", 422, "VALIDATION_ERROR", "Request validation failed")
 # 503
 TryAgain = _err("TryAgain", 503, "TRY_AGAIN", "Temporarily unable to complete the request")
 
