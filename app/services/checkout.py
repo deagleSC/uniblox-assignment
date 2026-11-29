@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app import errors, money, schemas
+from app.services import coupons
 from app.services.carts import lock_cart
 from app.services.orders import get_order
 
@@ -139,9 +140,12 @@ async def _checkout_tx(
         money.line_total(products[line.product_id].price_cents, line.quantity) for line in lines
     )
 
-    # 7. Coupon (redeemed in this transaction, so a failure later un-redeems it).
+    # 7. Coupon: claimed inside this transaction, so any later failure releases it.
     coupon_id, coupon_code, percent_off = None, None, None
     discount = 0
+    if body.coupon_code is not None:
+        coupon_id, coupon_code, percent_off = await coupons.redeem(conn, body.coupon_code)
+        discount = money.percent_discount(subtotal, percent_off)
     total = subtotal - discount
 
     # 8. Optional client guard against paying a different amount than they saw.
