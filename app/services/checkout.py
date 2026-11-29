@@ -14,11 +14,9 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
-from sqlalchemy import bindparam, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -31,7 +29,8 @@ from app.services.orders import get_order
 @dataclass(frozen=True)
 class CheckoutResult:
     status: int
-    body: dict[str, Any]
+    order_id: UUID
+    body: str  # exact serialized JSON; replays return these same bytes
     replayed: bool
 
 
@@ -43,7 +42,7 @@ def request_fingerprint(cart_id: UUID, body: schemas.CheckoutRequest) -> str:
 async def _replay(conn: AsyncConnection, key: str, fingerprint: str) -> CheckoutResult | None:
     row = (
         await conn.execute(
-            text("SELECT request_hash, response_status, response_body "
+            text("SELECT request_hash, response_status, response_body, order_id "
                  "FROM idempotency_keys WHERE key = :k"),
             {"k": key},
         )
@@ -54,7 +53,7 @@ async def _replay(conn: AsyncConnection, key: str, fingerprint: str) -> Checkout
         raise errors.IdempotencyKeyReused(
             "This Idempotency-Key was used for a different cart or request body."
         )
-    return CheckoutResult(row.response_status, row.response_body, replayed=True)
+    return CheckoutResult(row.response_status, row.order_id, row.response_body, replayed=True)
 
 
 def _is_idempotency_key_conflict(exc: IntegrityError) -> bool:
@@ -184,12 +183,10 @@ async def _checkout_tx(
     )
 
     # 10. Store the exact response for replays, atomically with the order.
-    response = (await get_order(conn, order_id)).model_dump(mode="json")
+    response = (await get_order(conn, order_id)).model_dump_json()
     await conn.execute(
         text("INSERT INTO idempotency_keys (key, request_hash, response_status, response_body, "
-             "order_id) VALUES (:k, :h, 201, :body, :o)").bindparams(
-            bindparam("body", type_=JSONB)
-        ),
+             "order_id) VALUES (:k, :h, 201, :body, :o)"),
         {"k": key, "h": fingerprint, "body": response, "o": order_id},
     )
-    return CheckoutResult(201, response, replayed=False)
+    return CheckoutResult(201, order_id, response, replayed=False)

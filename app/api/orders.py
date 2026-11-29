@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Header
-from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 
 from app import errors, schemas
 from app.api.deps import Engine
@@ -35,11 +35,12 @@ async def checkout(
     result = await checkout_service.checkout(
         engine, cart_id, idempotency_key, body or schemas.CheckoutRequest()
     )
-    return JSONResponse(
+    return Response(
         result.body,
         status_code=result.status,
+        media_type="application/json",
         headers={
-            "Location": f"/api/v1/orders/{result.body['id']}",
+            "Location": f"/api/v1/orders/{result.order_id}",
             "Idempotent-Replayed": "true" if result.replayed else "false",
         },
     )
